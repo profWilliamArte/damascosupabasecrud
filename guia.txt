@@ -1,0 +1,184 @@
+ 1. Verificar si una columna es autoincremental (IDENTITY)
+-- Ver estructura detallada de una tabla
+SELECT 
+  column_name,
+  data_type,
+  is_nullable,
+  column_default,
+  is_identity
+FROM information_schema.columns
+WHERE table_name = 'nombre_de_la_tabla'
+ORDER BY ordinal_position;
+
+2. Insertar un nuevo registro (¡sin incluir el ID!)
+-- ✅ CORRECTO: deja que PostgreSQL genere el ID
+INSERT INTO nombre_de_la_tabla (campo1, campo2, ...)
+VALUES (valor1, valor2, ...);
+
+-- ❌ INCORRECTO: especificar ID manualmente (causa duplicados)
+INSERT INTO nombre_de_la_tabla (id, campo1, ...)
+VALUES (10, valor1, ...);
+
+3. Sincronizar la secuencia de autoincremento (¡clave para evitar duplicados!)
+-- Para la tabla 'marcas'
+SELECT setval(
+  pg_get_serial_sequence('marcas', 'id'),
+  (SELECT COALESCE(MAX(id), 0) FROM marcas)
+);
+
+-- Para la tabla 'categorias'
+SELECT setval(
+  pg_get_serial_sequence('categorias', 'id'),
+  (SELECT COALESCE(MAX(id), 0) FROM categorias)
+);
+
+-- Para la tabla 'subcategorias'
+SELECT setval(
+  pg_get_serial_sequence('subcategorias', 'id'),
+  (SELECT COALESCE(MAX(id), 0) FROM subcategorias)
+);
+
+-- Para la tabla 'productos'
+SELECT setval(
+  pg_get_serial_sequence('productos', 'id'),
+  (SELECT COALESCE(MAX(id), 0) FROM productos)
+);
+
+
+4. (Opcional) Hacer campos obligatorios (NOT NULL)
+-- Ejemplo para 'subcategorias'
+ALTER TABLE subcategorias 
+  ALTER COLUMN idcategoria SET NOT NULL,
+  ALTER COLUMN idestatus SET NOT NULL,
+  ALTER COLUMN nombre SET NOT NULL;
+
+
+5. Verificar duplicados (diagnóstico)
+
+  -- Buscar IDs duplicados
+SELECT id, COUNT(*) 
+FROM nombre_de_la_tabla 
+GROUP BY id 
+HAVING COUNT(*) > 1;
+
+-- Ver registros con IDs problemáticos (≤ 0)
+SELECT * FROM nombre_de_la_tabla WHERE id <= 0;
+
+
+
+ 6. Probar inserción segura
+
+ -- Insertar sin ID
+INSERT INTO subcategorias (nombre, idcategoria, idestatus)
+VALUES ('Prueba Guía', 1, 1);
+
+-- Ver resultado
+SELECT * FROM subcategorias ORDER BY id DESC LIMIT 1;
+
+
+/// politicas de seguridad
+Paso 1: Permitir la subida de archivos (lo más importante)
+  Por defecto, Supabase no permite subir archivos hasta que configures una política de escritura.
+
+  Opción recomendada (para desarrollo o entornos educativos):
+  Dentro del bucket productos, ve a la pestaña Policies
+  Haz clic en + New Policy
+  Completa así:
+  Policy name: allow_image_upload
+  Allowed operation: ✅ Selecciona solo INSERT
+  Target roles: Déjalo vacío (aplica a todos)
+
+  Policy definition: Escribe: 
+    
+    true
+
+  (Opcional) Para mayor seguridad en producción
+  Si deseas restringir a solo imágenes, usa esta definición en lugar de true:
+    
+    storage.extension(name) IN ('png', 'jpg', 'jpeg', 'webp', 'gif')
+
+
+//-----------------------------------------------------------------
+// opciones de de consultas Supabase
+//-----------------------------------------------------------------
+
+Igual (=)             .eq('campo', valor)
+Mayor que (>)         .gt('campo', valor)
+Menor que (<)         .lt('campo', valor)
+Mayor o igual (>=)    .gte('campo', valor)
+Menor o igual (<=)    .lte('campo', valor)
+No igual (!=)         .neq('campo', valor)
+En lista (IN)         .in('campo', [1,2,3])
+
+Texto contiene        .ilike('nombre', '%camara%')
+
+
+**Filtrar (WHERE)** | 
+    
+      SELECT * FROM productos WHERE precio > 100; 
+
+      supabase.from('productos').select('*').gt('precio', 100)
+
+**Ordenar** 
+  
+    SELECT * FROM productos ORDER BY nombre ASC;
+
+    supabase.from('productos').select('*').order('nombre', { ascending: true })
+
+**Límite**
+  
+    SELECT * FROM productos LIMIT 10;
+
+    supabase.from('productos').select('*').limit(1 * 0)
+
+**JOIN simple (con FK)** 
+
+    SELECT p.nombre, c.nombre FROM productos p JOIN categorias c ON p.idcategoria = c.id;
+
+    supabase.from('productos').select(`nombre,idcategoria (nombre)`)
+
+**JOIN con múltiples tablas**
+
+    SELECT p.nombre, c.nombre, m.nombre FROM productos p JOIN categorias c ON p.idcategoria = c.id JOIN marcas m ON p.idmarca = m.id;
+
+    supabase.from('productos').select(`nombre,idcategoria (nombre),idmarca (nombre)`)
+
+**Filtrar por campo relacionado**
+
+    SELECT * FROM productos WHERE idcategoria = 3;
+
+    supabase.from('productos').select('*').eq('idcategoria', 3)
+
+**Filtrar por nombre de categoría** 
+
+    SELECT p.* FROM productos p JOIN categorias c ON p.idcategoria = c.id WHERE c.nombre = 'Tecnología';
+
+``` | ❌ **No se puede directamente**<br>✅ Solución: Filtrar en el backend o usar **Vistas** |
+
+**Subqueries**
+  
+  SELECT nombre, (SELECT monto FROM dolar ORDER BY id DESC LIMIT 1) AS dolar_hoy FROM productos;
+
+``` | ❌ **No se puede en el frontend**<br>✅ Solución: Hacer **dos llamadas** o usar **Vista en Supabase** |
+
+---
+
+## 🔑 **Reglas clave para estudiantes**
+
+### 1. **Las relaciones solo funcionan si hay Foreign Key**
+- En Supabase, debes haber creado una **Foreign Key** desde `productos.idcategoria` → `categorias.id`.
+- Si no la tienes, **no podrás hacer `idcategoria (nombre)`**.
+
+### 2. **No puedes usar `WHERE` con campos de tablas relacionadas**
+- ❌ `supabase.from('productos').select(...).eq('idcategoria.nombre', 'Tecnología')` → **no funciona**
+- ✅ Debes filtrar **por ID**: `.eq('idcategoria', 3)`
+
+### 3. **Para lógica compleja, usa Vistas o funciones en Supabase**
+Si necesitas subqueries, JOINs complejos o agregaciones, **crea una vista en SQL**:
+
+sql
+-- En Supabase → SQL Editor
+CREATE VIEW productos_con_dolar AS
+SELECT p.*,
+  (SELECT monto FROM dolar ORDER BY id DESC LIMIT 1) AS dolar_hoy
+FROM productos p;
